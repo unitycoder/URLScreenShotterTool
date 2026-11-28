@@ -17,6 +17,9 @@ namespace UrlScreenshotter;
 
 public partial class MainWindow : Window
 {
+    private static readonly Regex AbsoluteUrlRegex = new(@"https?://[^\s\""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DomainUrlRegex = new(@"(?<!@)(?<!://)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?::\d{2,5})?(?:/[^\s\""'<>]*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly ObservableCollection<string> _log = new();
     private readonly Dictionary<string, AuthCredentials> _credentials = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
@@ -180,15 +183,22 @@ public partial class MainWindow : Window
     private static List<Uri> ParseUrls(string text)
     {
         var urls = new List<Uri>();
-        string[] lines = text.Replace("\r", "").Split('\n');
-        for (int i = 0; i < lines.Length; i++)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddCandidate(string candidate, bool assumeHttps)
         {
-            string line = lines[i].Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            if (!line.Contains("://", StringComparison.Ordinal)) line = "https://" + line;
-            if (!Uri.TryCreate(line, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) continue;
+            string normalized = candidate.Trim().TrimEnd('.', ',', ';', ':', ')', ']', '}', '"', '\'', '>');
+            if (normalized.Length == 0) return;
+            if (assumeHttps && !normalized.Contains("://", StringComparison.Ordinal)) normalized = "https://" + normalized;
+            if (!Uri.TryCreate(normalized, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return;
+            string key = uri.AbsoluteUri;
+            if (!seen.Add(key)) return;
             urls.Add(uri);
         }
+
+        foreach (Match match in AbsoluteUrlRegex.Matches(text)) AddCandidate(match.Value, false);
+        foreach (Match match in DomainUrlRegex.Matches(text)) AddCandidate(match.Value, true);
+
         return urls;
     }
 
@@ -211,7 +221,7 @@ public partial class MainWindow : Window
         try
         {
             urls = ParseUrls(UrlsText.Text);
-            if (urls.Count == 0) throw new ArgumentException("Paste at least one URL, one per line.");
+            if (urls.Count == 0) throw new ArgumentException("Paste at least one URL.");
             options = ReadCaptureOptions();
             Directory.CreateDirectory(options.OutputFolder);
         }
